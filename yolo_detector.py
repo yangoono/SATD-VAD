@@ -2,10 +2,10 @@ from ultralytics import YOLO
 import cv2
 
 class OpenVocabDetector:
-    def __init__(self, model_id='yolov8s-world.pt'):
+    def __init__(self, model_id='yolov8l-world.pt'):
         """
         Initialize YOLO-World open-vocabulary detector.
-        Uses yolov8s-world.pt (small model, extremely lightweight, easily runs on 8GB VRAM)
+        Defaults to yolov8l-world.pt (YOLO-World-L) to match the paper configuration.
         """
         print(f"[Init] Loading visual foundation model {model_id}...")
         self.model = YOLO(model_id)
@@ -36,6 +36,12 @@ class OpenVocabDetector:
         """Single frame static detection"""
         results = self.model.predict(image_path, conf=conf, save=False, verbose=False)
         return results[0]
+
+    def detect_batch(self, images, conf=0.1):
+        """Multi-frame batch static detection"""
+        if not images:
+            return []
+        return self.model.predict(images, conf=conf, save=False, verbose=False)
 
 if __name__ == "__main__":
     # Simple initialization test

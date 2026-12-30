@@ -1,4 +1,5 @@
 import os
+from collections import deque
 import cv2
 import json
 import torch
@@ -28,30 +29,32 @@ def get_clip_features_batch(frames, clip_model, clip_processor, batch_size=128):
         return np.array([])
     return np.vstack(all_features)
 
-def compute_novelty_scores(features, init_normal_frames=5):
+def compute_novelty_scores(features, init_normal_frames=5, max_memory_size=30, update_threshold=0.05):
     """
     Compute Memory Bank Deviation (Replacing Optical Flow).
-    Assumes the first N frames are normal background, and computes cosine distance as deviation.
+    Maintains a true FIFO queue of normal background prototypes (default K_mem=30)
+    to capture slow background shifts while preventing anomalous frames from polluting memory.
     """
     if len(features) == 0:
-        return np.array([])
-    
-    # Build initial prototype memory
-    memory_bank = features[:init_normal_frames]
-    
+        return np.array([], dtype=np.float32)
+
+    seed_count = min(max(1, init_normal_frames), len(features))
+    memory_bank = deque(features[:seed_count], maxlen=max_memory_size)
+
     novelty_scores = []
-    for f in features:
-        # Calculate distance with all prototypes in memory bank, take the most similar
-        sims = np.dot(memory_bank, f)
-        max_sim = np.max(sims)
-        novelty = 1.0 - max_sim # Deviation = 1 - Similarity
+    for idx, f in enumerate(features):
+        # Calculate cosine similarity with all prototypes currently in the FIFO memory bank
+        bank_array = np.asarray(memory_bank)
+        sims = np.dot(bank_array, f)
+        max_sim = float(np.max(sims))
+        novelty = 1.0 - max_sim  # Deviation = 1 - Similarity
         novelty_scores.append(novelty)
-        
-        # Self-evolving write: if anomaly is extremely low, fuse it into memory
-        if novelty < 0.05 and len(memory_bank) < 50:
-            memory_bank = np.vstack([memory_bank, f])
-            
-    return np.array(novelty_scores)
+
+        # FIFO self-evolving write: evicts the oldest prototype automatically once full
+        if idx >= seed_count and (update_threshold is None or novelty < update_threshold):
+            memory_bank.append(f)
+
+    return np.array(novelty_scores, dtype=np.float32)
 
 def load_video_frames(video_path, sample_rate=16):
     """Extract frames from a video file"""
@@ -78,16 +81,16 @@ def main():
         print(f"[!] Video not found: {video_path}. Please provide a valid video path.")
         return
         
-    print("[*] Loading Models (VLM, YOLO-World, CLIP)...")
-    detector = OpenVocabDetector('yolov8s-world.pt')
+    print("[*] Loading Models (VLM, YOLO-World-L, CLIP)...")
+    detector = OpenVocabDetector('yolov8l-world.pt')
     clip_model = CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(device)
     clip_processor = CLIPProcessor.from_pretrained("openai/clip-vit-base-patch32")
     
     reasoner = VLMReasoner()
     retriever = EvidenceRetriever(detector, clip_model, clip_processor, device)
     
-    # Initialize Stage 1 core: MemEventSegmenter
-    segmenter = MemEventSegmenter(fps=30//16, mad_multiplier=2.5)
+    # Initialize Stage 1 core: MemEventSegmenter (max_seg_len=32, overlap=4 per paper Table 1)
+    segmenter = MemEventSegmenter(fps=30//16, mad_multiplier=2.5, max_seg_len=32, overlap=4)
 
     print(f"\n>>>> [Processing] Video: {video_path}")
     
@@ -104,7 +107,8 @@ def main():
         novelty_scores = compute_novelty_scores(features)
         segments = segmenter.process(features, novelty_scores)
         
-    final_scores = np.zeros(len(sampled_frames))
+    score_sums = np.zeros(len(sampled_frames), dtype=np.float32)
+    score_counts = np.zeros(len(sampled_frames), dtype=np.int32)
     
     for start_idx, end_idx, label in segments:
         if (end_idx - start_idx) > 0:
@@ -131,7 +135,7 @@ def main():
                     'key_frame': key_frame,
                     'clip_frames': clip_frames
                 }
-                evidence_probs = retriever.retrieve(all_evidence, event_clip_dict)
+                evidence_probs = retriever.retrieve(all_evidence, event_clip_dict, num_frames=8)
                 
                 # --- Stage 4: VLM Judge ---
                 print("  [Stage 4] VLM is making the final judgement based on evidence...")
@@ -139,9 +143,17 @@ def main():
                 print(f"    -> Decision: {decision}, Score: {score:.4f}")
                 print(f"    -> Reasoning: {reasoning}")
                 
-                final_scores[start_idx:end_idx] = score
+                score_sums[start_idx:end_idx] += score
+                score_counts[start_idx:end_idx] += 1
             else:
                 print("  - VLM failed to respond, skipping segment.")
+
+    final_scores = np.divide(
+        score_sums,
+        score_counts,
+        out=np.zeros_like(score_sums),
+        where=score_counts > 0
+    )
     
     print("\n[*] Inference Complete. Final Scores:")
     print(final_scores)

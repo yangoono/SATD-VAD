@@ -45,7 +45,7 @@ export DASHSCOPE_API_KEY="your-api-key-here"
 ```
 
 **2. Download Weights**
-Download the `yolov8s-world.pt` weights and place them in the project root.
+Download the `yolov8l-world.pt` (YOLO-World-L) weights and place them in the project root.
 
 **3. Run the Demo**
 You can run the zero-shot single video inference demo:

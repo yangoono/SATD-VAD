@@ -4,7 +4,9 @@ import math
 from scipy.signal import savgol_filter
 
 class MemEventSegmenter:
-    def __init__(self, fps=30, clip_weight=0.5, graph_block_size=500, time_decay=0.01, ema_window=1.0, mad_multiplier=3, min_segment_gap=2.0):
+    def __init__(self, fps=30, clip_weight=0.5, graph_block_size=500, time_decay=0.01, ema_window=1.0, mad_multiplier=3, min_segment_gap=2.0, max_seg_len=32, overlap=4):
+        if overlap < 0 or overlap >= max_seg_len:
+            raise ValueError(f"overlap ({overlap}) must be in [0, max_seg_len={max_seg_len})")
         self.fps = fps
         self.clip_weight = clip_weight
         self.graph_block_size = graph_block_size
@@ -12,6 +14,8 @@ class MemEventSegmenter:
         self.ema_window = ema_window
         self.mad_multiplier = mad_multiplier
         self.min_segment_gap = min_segment_gap
+        self.max_seg_len = max_seg_len
+        self.overlap = overlap
 
     def build_dynamic_graph(self, visual_features, novelty_scores):
         """
@@ -83,29 +87,36 @@ class MemEventSegmenter:
         EventVAD graph propagation to smooth features over the dynamic graph
         """
         n = G.number_of_nodes()
-        new_G = G.copy()
-        
+        current_G = G.copy()
+
         for _ in range(iterations):
+            next_features = {}
+            next_novelties = {}
             for i in range(n):
-                neighbors = list(G.neighbors(i))
+                neighbors = list(current_G.neighbors(i))
                 if not neighbors:
                     continue
-                weights = np.array([G[i][j]['weight'] for j in neighbors])
+                weights = np.array([current_G[i][j]['weight'] for j in neighbors])
                 sum_weights = np.sum(weights)
                 if sum_weights > 0:
                     weights = weights / sum_weights
-                    
+
                     # Propagate Visual Features
-                    neighbor_features = np.array([G.nodes[j]['feature'] for j in neighbors])
+                    neighbor_features = np.array([current_G.nodes[j]['feature'] for j in neighbors])
                     propagated_feature = np.sum(neighbor_features * weights[:, np.newaxis], axis=0)
-                    new_G.nodes[i]['feature'] = 0.5 * G.nodes[i]['feature'] + 0.5 * propagated_feature
-                    
+                    next_features[i] = 0.5 * current_G.nodes[i]['feature'] + 0.5 * propagated_feature
+
                     # Propagate Novelty
-                    neighbor_novelties = np.array([G.nodes[j]['novelty'] for j in neighbors])
+                    neighbor_novelties = np.array([current_G.nodes[j]['novelty'] for j in neighbors])
                     propagated_novelty = np.sum(neighbor_novelties * weights)
-                    new_G.nodes[i]['novelty'] = 0.5 * G.nodes[i]['novelty'] + 0.5 * propagated_novelty
-                    
-        return new_G
+                    next_novelties[i] = 0.5 * current_G.nodes[i]['novelty'] + 0.5 * propagated_novelty
+
+            # Synchronous writeback so the next iteration reads updated node states
+            for i, feat in next_features.items():
+                current_G.nodes[i]['feature'] = feat
+                current_G.nodes[i]['novelty'] = next_novelties[i]
+
+        return current_G
 
     def detect_boundaries(self, G):
         """
@@ -199,20 +210,21 @@ class MemEventSegmenter:
         if current_start < len(visual_features):
             final_segments.append((current_start, len(visual_features), "Normal/Background"))
             
-        # RESTORE MAX_SEG_LEN LOGIC: Split long segments into chunks of max 32 frames
-        # This guarantees high-frequency scoring while maintaining multi-frame input
-        MAX_SEG_LEN = 32
+        # Slice segments with max length cap and fixed frame overlap between adjacent segments
+        # to maintain action continuity across segment boundaries (paper Table 1: max_len=32, overlap=4)
+        stride = self.max_seg_len - self.overlap
         chunked_segments = []
-        for start_idx, end_idx, label in final_segments:
-            seg_len = end_idx - start_idx
-            if seg_len > MAX_SEG_LEN:
-                num_chunks = math.ceil(seg_len / MAX_SEG_LEN)
-                chunk_size = math.ceil(seg_len / num_chunks)
-                for i in range(num_chunks):
-                    c_start = start_idx + i * chunk_size
-                    c_end = min(start_idx + (i + 1) * chunk_size, end_idx)
-                    chunked_segments.append((c_start, c_end, label))
-            else:
-                chunked_segments.append((start_idx, end_idx, label))
+        for seg_idx, (start_idx, end_idx, label) in enumerate(final_segments):
+            if end_idx <= start_idx:
+                continue
+            # Prepend overlap frames from the preceding segment to preserve cross-boundary continuity
+            effective_start = max(0, start_idx - self.overlap) if (seg_idx > 0 and self.overlap > 0) else start_idx
+            c_start = effective_start
+            while c_start < end_idx:
+                c_end = min(c_start + self.max_seg_len, end_idx)
+                chunked_segments.append((c_start, c_end, label))
+                if c_end >= end_idx:
+                    break
+                c_start += stride
 
         return chunked_segments

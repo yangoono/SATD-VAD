@@ -5,7 +5,7 @@ class EvidenceRetriever:
     """
     Layer 4: Hierarchical Probability Evidence Retrieval
     Convert text evidence into continuous probabilities.
-    Supports Object (based on YOLO-World) and Action/Context (based on CLIP + local smoothing).
+    Supports Object (based on YOLO-World) and Action/Context (based on CLIP + Max Aggregation).
     """
     def __init__(self, detector, clip_model, clip_processor, device="cpu"):
         self.detector = detector
@@ -13,29 +13,52 @@ class EvidenceRetriever:
         self.clip_processor = clip_processor
         self.device = device
         
-    def _get_object_prob(self, query, key_frame):
+    def _sample_frames(self, frames, num_frames=8):
+        """Uniformly sample up to num_frames keyframes from a clip."""
+        if not frames:
+            return []
+        if num_frames is None or len(frames) <= num_frames:
+            return list(frames)
+        indices = np.linspace(0, len(frames) - 1, num_frames, dtype=int)
+        return [frames[i] for i in indices]
+
+    def _get_object_prob(self, query, frames, num_frames=8):
         """
-        Object-level evidence: detected using YOLO-World.
-        Here we temporarily set the vocabulary to the query and take the maximum confidence returned as P(e_obj).
+        Object-level evidence: detected using YOLO-World across sampled frames.
+        Takes the maximum detection confidence across all scanned frames as P(e_obj).
         """
+        if isinstance(frames, list):
+            scan_frames = self._sample_frames(frames, num_frames=num_frames)
+        elif frames is not None:
+            scan_frames = [frames]
+        else:
+            scan_frames = []
+
+        if not scan_frames:
+            return 0.001
+
         self.detector.set_vocabulary([query])
         # Use extremely low confidence threshold to let the model output possibilities
-        results = self.detector.detect(key_frame, conf=0.01)
-        
+        if hasattr(self.detector, 'detect_batch'):
+            results_list = self.detector.detect_batch(scan_frames, conf=0.01)
+        else:
+            results_list = [self.detector.detect(f, conf=0.01) for f in scan_frames]
+
         max_conf = 0.001 # Base minimum probability to prevent log(0)
-        
-        if results.boxes is not None and len(results.boxes) > 0:
-            confs = results.boxes.conf.cpu().numpy()
-            if len(confs) > 0:
-                max_conf = float(np.max(confs))
-                
+        for results in results_list:
+            if results.boxes is not None and len(results.boxes) > 0:
+                confs = results.boxes.conf.cpu().numpy()
+                if len(confs) > 0:
+                    max_conf = max(max_conf, float(np.max(confs)))
+
         # Restoring default vocabulary can be controlled externally
         return max_conf
 
     def _get_action_prob(self, query, event_clip_frames):
         """
         Action/Relation-level evidence: using CLIP Text-Image similarity.
-        Perform sliding window or average pooling smoothing similar to CoReVAD within the event segment.
+        Applies Sigmoid calibration and Max Aggregation over frames to retain peak sensitivity
+        to transient anomalies (paper Section 3.4 & Fig. 2).
         """
         from PIL import Image
         import cv2
@@ -82,42 +105,52 @@ class EvidenceRetriever:
         # Limit to [0.001, 0.99]
         mapped_probs = np.clip(mapped_probs, 0.001, 0.99)
         
-        # Temporal smoothing: Take average of Top-K or direct max, simulating CoReVAD LRC
-        # Here for demonstration, take 90th percentile, representing the peak moment of the action
-        p_act = float(np.percentile(mapped_probs, 90))
+        # Max Aggregation over frames to retain peak sensitivity to transient, split-second anomalies
+        p_act = float(np.max(mapped_probs))
         return p_act
 
-    def retrieve(self, evidence_list, event_clip):
+    def retrieve(self, evidence_list, event_clip, num_frames=8):
         """
         Process the list of evidence returned by the VLM.
+        Object queries are aggregated by taking the maximum detection confidence across sampled clip frames.
         Returns a dictionary of evidence probabilities.
         """
         print(f"[Layer 4 - EvidenceRetriever] Starting probabilistic evidence retrieval...")
         probs_dict = {}
-        key_frame = event_clip['key_frame']
-        clip_frames = event_clip.get('clip_frames', [key_frame])
+        key_frame = event_clip.get('key_frame')
+        clip_frames = event_clip.get('clip_frames') or ([key_frame] if key_frame is not None else [])
         
         object_queries = []
+        seen_object_queries = set()
         for ev in evidence_list:
-            if ev.get('type', 'object') == 'object' and ev.get('query'):
-                object_queries.append(ev['query'])
+            q = ev.get('query', '')
+            if ev.get('type', 'object') == 'object' and q and q not in seen_object_queries:
+                seen_object_queries.add(q)
+                object_queries.append(q)
                 
         if object_queries:
-            self.detector.set_vocabulary(object_queries)
-            results = self.detector.detect(key_frame, conf=0.01)
-            
             for q in object_queries:
                 probs_dict[q] = 0.001
-                
-            if results.boxes is not None and len(results.boxes) > 0:
-                confs = results.boxes.conf.cpu().numpy()
-                clss = results.boxes.cls.cpu().numpy().astype(int)
-                
-                for c_id, conf in zip(clss, confs):
-                    if c_id < len(object_queries):
-                        q = object_queries[c_id]
-                        if conf > probs_dict[q]:
-                            probs_dict[q] = float(conf)
+
+            scan_frames = self._sample_frames(clip_frames, num_frames=num_frames)
+            if scan_frames:
+                self.detector.set_vocabulary(object_queries)
+                if hasattr(self.detector, 'detect_batch'):
+                    results_list = self.detector.detect_batch(scan_frames, conf=0.01)
+                else:
+                    results_list = [self.detector.detect(f, conf=0.01) for f in scan_frames]
+
+                # Multi-frame Max Aggregation across all scanned frames
+                for results in results_list:
+                    if results.boxes is not None and len(results.boxes) > 0:
+                        confs = results.boxes.conf.cpu().numpy()
+                        clss = results.boxes.cls.cpu().numpy().astype(int)
+                        
+                        for c_id, conf in zip(clss, confs):
+                            if c_id < len(object_queries):
+                                q = object_queries[c_id]
+                                if conf > probs_dict[q]:
+                                    probs_dict[q] = float(conf)
         
         for ev in evidence_list:
             query = ev.get('query', '')
