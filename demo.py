@@ -31,9 +31,9 @@ def get_clip_features_batch(frames, clip_model, clip_processor, batch_size=128):
 
 def compute_novelty_scores(features, init_normal_frames=5, max_memory_size=30, update_threshold=0.05):
     """
-    Compute Memory Bank Deviation (Replacing Optical Flow).
-    Maintains a true FIFO queue of normal background prototypes (default K_mem=30)
-    to capture slow background shifts while preventing anomalous frames from polluting memory.
+    Compute memory-bank novelty scores from visual features.
+    Maintains a fixed-capacity FIFO queue of normal background prototypes (default K_mem=30)
+    to adapt to gradual background shifts while excluding high-novelty frames.
     """
     if len(features) == 0:
         return np.array([], dtype=np.float32)
@@ -50,7 +50,7 @@ def compute_novelty_scores(features, init_normal_frames=5, max_memory_size=30, u
         novelty = 1.0 - max_sim  # Deviation = 1 - Similarity
         novelty_scores.append(novelty)
 
-        # FIFO self-evolving write: evicts the oldest prototype automatically once full
+        # Update the FIFO memory bank with low-novelty frames
         if idx >= seed_count and (update_threshold is None or novelty < update_threshold):
             memory_bank.append(f)
 
@@ -89,7 +89,7 @@ def main():
     reasoner = VLMReasoner()
     retriever = EvidenceRetriever(detector, clip_model, clip_processor, device)
     
-    # Initialize Stage 1 core: MemEventSegmenter (max_seg_len=32, overlap=4 per paper Table 1)
+    # Initialize Stage 1 event segmenter
     segmenter = MemEventSegmenter(fps=30//16, mad_multiplier=2.5, max_seg_len=32, overlap=4)
 
     print(f"\n>>>> [Processing] Video: {video_path}")

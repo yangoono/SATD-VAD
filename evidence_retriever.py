@@ -3,9 +3,9 @@ import torch
 
 class EvidenceRetriever:
     """
-    Layer 4: Hierarchical Probability Evidence Retrieval
-    Convert text evidence into continuous probabilities.
-    Supports Object (based on YOLO-World) and Action/Context (based on CLIP + Max Aggregation).
+    Stage 3: Probabilistic Evidence Retrieval
+    Maps textual evidence queries to continuous presence probabilities.
+    Supports object queries (YOLO-World) and action/context queries (CLIP with max aggregation).
     """
     def __init__(self, detector, clip_model, clip_processor, device="cpu"):
         self.detector = detector
@@ -44,21 +44,19 @@ class EvidenceRetriever:
         else:
             results_list = [self.detector.detect(f, conf=0.01) for f in scan_frames]
 
-        max_conf = 0.001 # Base minimum probability to prevent log(0)
+        max_conf = 0.001  # Lower bound for undetected evidence
         for results in results_list:
             if results.boxes is not None and len(results.boxes) > 0:
                 confs = results.boxes.conf.cpu().numpy()
                 if len(confs) > 0:
                     max_conf = max(max_conf, float(np.max(confs)))
 
-        # Restoring default vocabulary can be controlled externally
         return max_conf
 
     def _get_action_prob(self, query, event_clip_frames):
         """
-        Action/Relation-level evidence: using CLIP Text-Image similarity.
-        Applies Sigmoid calibration and Max Aggregation over frames to retain peak sensitivity
-        to transient anomalies (paper Section 3.4 & Fig. 2).
+        Action/context-level evidence via CLIP text-image similarity.
+        Applies sigmoid calibration and temporal max aggregation over clip frames.
         """
         from PIL import Image
         import cv2
@@ -73,8 +71,8 @@ class EvidenceRetriever:
         
         with torch.no_grad():
             outputs = self.clip_model(**inputs)
-            logits_per_image = outputs.logits_per_image # Image-text similarity score
-            probs = logits_per_image.softmax(dim=1) # Not strictly category probability, just for normalization reference
+            logits_per_image = outputs.logits_per_image
+            probs = logits_per_image.softmax(dim=1)
             
             # Use simple cosine similarity and normalize to [0, 1] as approximate probability
             image_embeds = outputs.image_embeds
@@ -91,13 +89,10 @@ class EvidenceRetriever:
                 
             sim_np = similarities.cpu().numpy()
             
-        # [Core Fix: Resolve probability calibration imbalance between CLIP and YOLO]
-        # CLIP's text-image cosine similarity is usually pure background noise (completely irrelevant) between 0.2~0.25
-        # Only above 0.28~0.30 does it represent the true existence of the relevant action.
-        # The previous (sim+1)/2 would map 0.25 noise to a high probability of 0.625, causing abnormal actions to be frequently misjudged as existing!
-        # We use a Sigmoid function to map 0.25 close to 0, and 0.30 close to 1.
-        bias = 0.26  # Set 0.26 as the true/false boundary (can be fine-tuned based on actual model)
-        scale = 40.0 # Steepness
+        # Calibrate CLIP cosine similarity onto [0.001, 0.99] via a shifted sigmoid
+        # centered at 0.26 to align its scale with YOLO detection confidences.
+        bias = 0.26
+        scale = 40.0
         
         # Sigmoid mapping
         mapped_probs = 1.0 / (1.0 + np.exp(-scale * (sim_np - bias)))
@@ -105,7 +100,7 @@ class EvidenceRetriever:
         # Limit to [0.001, 0.99]
         mapped_probs = np.clip(mapped_probs, 0.001, 0.99)
         
-        # Max Aggregation over frames to retain peak sensitivity to transient, split-second anomalies
+        # Temporal max aggregation over clip frames
         p_act = float(np.max(mapped_probs))
         return p_act
 
@@ -115,7 +110,7 @@ class EvidenceRetriever:
         Object queries are aggregated by taking the maximum detection confidence across sampled clip frames.
         Returns a dictionary of evidence probabilities.
         """
-        print(f"[Layer 4 - EvidenceRetriever] Starting probabilistic evidence retrieval...")
+        print(f"[Stage 3 - EvidenceRetriever] Starting probabilistic evidence retrieval...")
         probs_dict = {}
         key_frame = event_clip.get('key_frame')
         clip_frames = event_clip.get('clip_frames') or ([key_frame] if key_frame is not None else [])

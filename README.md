@@ -2,14 +2,14 @@
 
 Welcome to the official repository for **SATD: A Dual-Track Evidence-Driven Framework for Training-Free Video Anomaly Detection**.
 
-This repository provides a novel pipeline that eliminates the need for expensive optical flow computations and mitigates VLM hallucinations through a "Hypothesis-Evidence-Judgement" reasoning loop.
+This repository provides the single-video inference pipeline for SATD, which replaces dense optical flow computations with memory-bank novelty cues and mitigates VLM hallucinations through a "Hypothesis-Evidence-Judgement" reasoning loop.
 
 ## 🚀 Architecture Overview
 
 Our framework consists of four primary stages driven by Large Vision-Language Models (VLMs) and Open-Vocabulary probes:
 
 1. **Stage 1: Memory-Augmented Event Segmenter (`mem_event_segmenter.py`)**
-   Replaces traditional dense optical flow (RAFT) with a high-speed Memory-Bank Novelty Score, computing temporal graphs to slice long videos into context-aware candidate events at an end-to-end pre-processing speed of ~450 FPS (~82x speedup).
+   Adapts dynamic temporal graph segmentation (building on EventVAD) by replacing dense optical flow (RAFT) with a CLIP Memory-Bank Novelty Score to slice long videos into context-aware candidate events (~450 FPS / ~82x speedup reported in the paper).
 2. **Stage 2: VLM Hypothesis Generation (`vlm_reasoner.py`)**
    The VLM acts as an initial investigator, proposing double-track hypotheses (Normal vs. Abnormal) and generating specific lists of entities, objects, and actions to look for.
 3. **Stage 3: Evidence Retriever (`evidence_retriever.py` & `yolo_detector.py`)**

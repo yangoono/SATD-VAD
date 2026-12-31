@@ -35,9 +35,9 @@ class VLMReasoner:
 
     def analyze_event(self, clip_frames, scene_prompt="", num_frames=8):
         """
-        Layer 3: Dual-Track VLM Hypothesis Generator (Multi-frame Temporal Version)
+        Stage 2: Dual-Track VLM Hypothesis Generator (Multi-frame Temporal)
         """
-        print(f"[Layer 3 - VLM] Requesting dual-track hypothesis generation (using {num_frames} frames)...")
+        print(f"[Stage 2 - VLM] Requesting dual-track hypothesis generation (using {num_frames} frames)...")
         
         # Uniformly sample frames
         total_frames = len(clip_frames)
@@ -51,7 +51,7 @@ class VLMReasoner:
             "Content-Type": "application/json"
         }
         
-        # Integrate user-suggested scene context prior
+        # Include optional scene context prior if provided
         context_str = ""
         if scene_prompt:
             context_str = f"[Scene Context Prior]: {scene_prompt}\n"
@@ -131,9 +131,9 @@ class VLMReasoner:
 
     def judge_event(self, clip_frames, hypotheses, evidence_probs, scene_prompt="", num_frames=8):
         """
-        Layer 5: LLM-as-a-Judge (Multi-frame Temporal Version)
+        Stage 4: VLM Judge (Multi-frame Temporal)
         """
-        print(f"[Layer 5 - Judge] Calling VLM for final judgment (using {num_frames} frames)...")
+        print(f"[Stage 4 - Judge] Calling VLM for final judgment (using {num_frames} frames)...")
         
         # Uniformly sample frames
         total_frames = len(clip_frames)
@@ -159,15 +159,15 @@ class VLMReasoner:
             "By observing these continuous frames, you can clearly see the temporal evolution of the event.\n"
             "In previous analyses, we proposed the following dual-track hypotheses:\n"
             f"{hypotheses_str}\n\n"
-            "Meanwhile, we deployed underlying visual detectives (YOLO and CLIP) to find evidence, and they returned the following actual existence probabilities (0~1) for objects:\n"
+            "Meanwhile, visual probes (YOLO-World and CLIP) returned the following estimated presence probabilities (0~1) for the queried evidence:\n"
             f"{evidence_str}\n\n"
             "Your task: Combine the motion coherence provided by the multi-frame temporal sequence and the probability feedback above to conduct deep reflection.\n"
-            "Note: You can judge causality from the continuous frames. If it is merely normal confrontation, pushing, or crowding without escalating into real violence, please assign a low score.\n"
-            "Please provide a final judgment, strictly returning the following JSON format:\n"
+            "Note: Evaluate temporal causality across the continuous frames, distinguishing benign or non-escalating interactions from genuine anomalies.\n"
+            "Please provide a final judgment strictly as a JSON object (`decision` must be \"ANOMALY\" or \"NORMAL\", and `anomaly_score` must be a float in [0.0, 1.0] where 0.0 is completely normal and 1.0 is clearly abnormal):\n"
             "{\n"
-            "  \"reasoning\": \"Combining temporal frames and tool feedback, although probabilities suggest an anomaly, the continuous frames show that the two individuals only pushed briefly and then separated... therefore...\",\n"
-            "  \"decision\": \"KNOWN_ANOMALY\" or \"NORMAL\",\n"
-            "  \"anomaly_score\": 0.85 (Float between 0.0 and 1.0. Extremely abnormal near 1.0, completely normal near 0.0)\n"
+            "  \"reasoning\": \"Combining the temporal frames and probe feedback, the sequence shows brief contact followed by normal separation without escalation.\",\n"
+            "  \"decision\": \"NORMAL\",\n"
+            "  \"anomaly_score\": 0.15\n"
             "}\n"
         )
 

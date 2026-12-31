@@ -56,7 +56,7 @@ class MemEventSegmenter:
                 time_diff = np.abs(np.arange(i, i_end)[:, None] - np.arange(j, j_end))
                 time_penalty = 1 + self.time_decay * time_diff
                 
-                # Combined Similarity (EventVAD Formula, swapping flow with novelty)
+                # Combined similarity adapted from EventVAD, replacing optical flow with memory-bank novelty
                 combined_sim = (self.clip_weight * clip_sim_block + 
                                (1 - self.clip_weight) * np.exp(-novelty_dist_block)) / time_penalty
                                
@@ -84,7 +84,7 @@ class MemEventSegmenter:
 
     def graph_propagation(self, G, iterations=2):
         """
-        EventVAD graph propagation to smooth features over the dynamic graph
+        Propagate and smooth node features and novelty scores over the dynamic graph (adapted from EventVAD).
         """
         n = G.number_of_nodes()
         current_G = G.copy()
@@ -111,7 +111,7 @@ class MemEventSegmenter:
                     propagated_novelty = np.sum(neighbor_novelties * weights)
                     next_novelties[i] = 0.5 * current_G.nodes[i]['novelty'] + 0.5 * propagated_novelty
 
-            # Synchronous writeback so the next iteration reads updated node states
+            # Commit updated node states for the next iteration
             for i, feat in next_features.items():
                 current_G.nodes[i]['feature'] = feat
                 current_G.nodes[i]['novelty'] = next_novelties[i]
@@ -120,7 +120,7 @@ class MemEventSegmenter:
 
     def detect_boundaries(self, G):
         """
-        EventVAD boundary detection using Savitzky-Golay and MAD threshold
+        Detect candidate event boundaries via Savitzky-Golay smoothing and MAD thresholding (adapted from EventVAD).
         """
         n = G.number_of_nodes()
         if n < 2: return []
@@ -149,7 +149,7 @@ class MemEventSegmenter:
         if len(s_combined) < window_size * 2: 
             return []
             
-        # EventVAD Core: Savgol Smoothing
+        # Smooth the combined temporal difference signal
         window_length = max(window_size | 1, 5) # Ensure > polyorder(2) and is odd
         if len(s_combined) < window_length:
             return []
@@ -210,14 +210,13 @@ class MemEventSegmenter:
         if current_start < len(visual_features):
             final_segments.append((current_start, len(visual_features), "Normal/Background"))
             
-        # Slice segments with max length cap and fixed frame overlap between adjacent segments
-        # to maintain action continuity across segment boundaries (paper Table 1: max_len=32, overlap=4)
+        # Split long segments into fixed-length windows with overlap to preserve boundary continuity
         stride = self.max_seg_len - self.overlap
         chunked_segments = []
         for seg_idx, (start_idx, end_idx, label) in enumerate(final_segments):
             if end_idx <= start_idx:
                 continue
-            # Prepend overlap frames from the preceding segment to preserve cross-boundary continuity
+            # Include overlapping context frames from the preceding segment
             effective_start = max(0, start_idx - self.overlap) if (seg_idx > 0 and self.overlap > 0) else start_idx
             c_start = effective_start
             while c_start < end_idx:

@@ -4,18 +4,16 @@ import cv2
 class OpenVocabDetector:
     def __init__(self, model_id='yolov8l-world.pt'):
         """
-        Initialize YOLO-World open-vocabulary detector.
-        Defaults to yolov8l-world.pt (YOLO-World-L) to match the paper configuration.
+        Initialize the YOLO-World open-vocabulary detector.
         """
         print(f"[Init] Loading visual foundation model {model_id}...")
         self.model = YOLO(model_id)
         
     def set_vocabulary(self, classes):
         """
-        Dynamically modify the detector's vocabulary (core capability of our closed-loop)
+        Update the detector's active open-vocabulary class list.
         """
-        # Avoid the classic Device Mismatch Bug in PyTorch/Ultralytics
-        # Force model back to CPU for text CLIP encoding, then put it back to original device
+        # Move model to CPU during text encoding to avoid Ultralytics device mismatch, then restore
         import torch
         device = next(self.model.model.parameters()).device
         self.model.to('cpu')
@@ -27,7 +25,7 @@ class OpenVocabDetector:
         
     def track(self, image_path, conf=0.1):
         """
-        Enable ByteTrack temporal tracking to provide stable object IDs for probability memory
+        Run ByteTrack multi-frame object tracking on a single frame.
         """
         results = self.model.track(image_path, persist=True, conf=conf, save=False, verbose=False)
         return results[0]
